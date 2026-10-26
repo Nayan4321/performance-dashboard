@@ -593,6 +593,7 @@ class ZenotiSyncTest extends TestCase
 
     public function test_sales_check_shows_accrual_lines_and_how_agent_revenue_counts_them(): void
     {
+        \App\Models\Setting::put('callgear.revenue_payments', 'paid'); // the cash/card-only rule
         config(['zenoti.sales_source' => 'accrual']);
         $org = \App\Models\Organization::firstOrCreate(['name' => 'GF']);
         Branch::create(['organization_id' => $org->id, 'name' => 'Juhu', 'zenoti_center_id' => 'c1']);

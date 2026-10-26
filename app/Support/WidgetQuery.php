@@ -799,7 +799,7 @@ class WidgetQuery
             return 'Invoice '.$line->status;
         }
         $pay = self::paymentOf($line);
-        if ($pay !== null && trim($pay) !== '') {
+        if (self::revenuePayments() === 'paid' && $pay !== null && trim($pay) !== '') {
             // Like the report's Payment Type filter: the line counts when any of its payment types is
             // Cash, Card, Prepaid Card or Custom-Financial (gift cards, packages, memberships, loyalty don't).
             // Prepaid Card counts since 2026-10-26: the client's report includes it (Mahdjouba's October total matched only with it).
@@ -821,6 +821,9 @@ class WidgetQuery
     public static function agentRevenueAmount(object $line): array
     {
         $raw = is_array($line->raw) ? $line->raw : (json_decode((string) $line->raw, true) ?: []);
+        if (self::revenuePayments() === 'all') {
+            return self::columnAmount($line, $raw); // the whole line, whatever paid it (Sales-Accrual)
+        }
         $isPaid = fn (string $name) => preg_match('/cash|card|custom|visa|master|amex/i', $name)
             && ! preg_match('/gift|cash[ _-]?back|loyalty|membership|package|count|date|_id$|^id$|type|tax/i', $name);
         $sum = 0.0;
@@ -848,7 +851,13 @@ class WidgetQuery
         if ($used) {
             return [round($sum, 2), implode(' + ', array_keys($used))];
         }
-        // Otherwise the column of the Sales-Accrual export the client totals (set on the Revenue widget).
+
+        return self::columnAmount($line, $raw);
+    }
+
+    private static function columnAmount(object $line, array $raw): array
+    {
+        // The the column of the Sales-Accrual export the client totals (set on the Revenue widget).
         $column = self::revenueColumn();
         if ($column !== 'sales_exc_tax') {
             foreach (self::REVENUE_COLUMNS[$column][1] as $k) {
@@ -870,6 +879,21 @@ class WidgetQuery
         'collected' => ['Collected', ['collected', 'collected_amount', 'collection']],
         'sales_exc_redemption' => ['Sales (Exc. Redemption)', ['sales_exc_redemption', 'sales_excluding_redemption', 'sales_exc_redemptions']],
     ];
+
+    /** Which payments count as agent revenue (one setting for all Callgear revenue widgets). */
+    public const REVENUE_PAYMENTS = [
+        'all' => 'All payments, like Zenoti Sales-Accrual (gift card and package lines too)',
+        'paid' => 'Only Cash, Card, Prepaid Card and Custom',
+    ];
+
+    public static function revenuePayments(): string
+    {
+        // 'all' since 2026-10-26: the client's Sales-Accrual totals (group 688,328, Mahdjouba 160,132) include
+        // lines paid by gift card or package; the cash/card-only rule came out about 7% lower.
+        $p = (string) \App\Models\Setting::get('callgear.revenue_payments', 'all');
+
+        return array_key_exists($p, self::REVENUE_PAYMENTS) ? $p : 'all';
+    }
 
     public static function revenueColumn(): string
     {

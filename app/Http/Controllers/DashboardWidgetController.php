@@ -76,7 +76,11 @@ class DashboardWidgetController extends Controller
             'options.roles' => 'nullable|array',
             'options.roles.*' => 'string|exists:roles,name',
             'options.amount_column' => ['nullable', Rule::in(array_keys(WidgetQuery::REVENUE_COLUMNS))],
+            'options.revenue_payments' => ['nullable', Rule::in(array_keys(WidgetQuery::REVENUE_PAYMENTS))],
         ]);
+        if (in_array($data['type'], WidgetQuery::AGENT_REVENUE_TYPES, true) && filled($data['options']['revenue_payments'] ?? null)) {
+            \App\Models\Setting::put('callgear.revenue_payments', $data['options']['revenue_payments']);
+        }
         // One amount column for all Callgear revenue widgets, so they always agree.
         if (in_array($data['type'], WidgetQuery::AGENT_REVENUE_TYPES, true) && filled($data['options']['amount_column'] ?? null)) {
             \App\Models\Setting::put('callgear.revenue_column', $data['options']['amount_column']);

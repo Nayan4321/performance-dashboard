@@ -20,6 +20,7 @@ class CallgearTargetsTest extends TestCase
     public function test_revenue_target_commission_and_call_tags_for_callgear_agents(): void
     {
         $this->seed(DatabaseSeeder::class);
+        \App\Models\Setting::put('callgear.revenue_payments', 'paid'); // the cash/card-only rule
         $this->seed(CallgearPerformanceDashboardSeeder::class);
         $callgear = Tag::idsFor([\App\Models\Tag::AGENTS])[0];
         $lead = Tag::idsFor(['Team lead'])[0];
@@ -195,5 +196,21 @@ class CallgearTargetsTest extends TestCase
         $this->assertSame(2, $rec['total']);
         $rec = $this->actingAs($admin)->getJson(route('dashboards.widget-records', [$d, $w]).'?field=employee&booking=same&key='.$a->id)->assertOk()->json();
         $this->assertSame(1, $rec['total']);
+    }
+
+    public function test_by_default_agent_revenue_counts_every_payment_like_sales_accrual(): void
+    {
+        $this->seed(DatabaseSeeder::class);
+        $line = fn (string $pay, array $raw = []) => (object) ['item_type' => 'Service', 'status' => 'Closed', 'net_amount' => 100, 'raw' => $raw + ['payment_type' => $pay, 'sales_inc_tax' => 105]];
+        foreach (['Gift Card(29525)', 'Package - Thai Oil Massage', 'Card', 'Card,Gift Card(30464)'] as $pay) {
+            $this->assertNull(\App\Support\WidgetQuery::agentRevenueExclusion($line($pay)), $pay);
+        }
+        // The whole line counts, not only the cash/card part of it.
+        $this->assertEquals(105, \App\Support\WidgetQuery::agentRevenueAmount($line('Card,Gift Card(1)', ['card' => 40]))[0]);
+        $this->assertNotNull(\App\Support\WidgetQuery::agentRevenueExclusion((object) ['item_type' => 'Service', 'status' => 'Open', 'raw' => []]));
+
+        \App\Models\Setting::put('callgear.revenue_payments', 'paid');
+        $this->assertNotNull(\App\Support\WidgetQuery::agentRevenueExclusion($line('Gift Card(29525)')));
+        $this->assertEquals(40, \App\Support\WidgetQuery::agentRevenueAmount($line('Card,Gift Card(1)', ['card' => 40]))[0]);
     }
 }

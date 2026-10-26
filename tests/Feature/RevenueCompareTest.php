@@ -18,6 +18,7 @@ class RevenueCompareTest extends TestCase
     public function test_export_is_compared_per_agent_and_invoice(): void
     {
         $this->seed(DatabaseSeeder::class);
+        \App\Models\Setting::put('callgear.revenue_payments', 'paid'); // the cash/card-only rule
         $nejma = Employee::create(['source' => 'zenoti', 'first_name' => 'Nejma', 'last_name' => 'Dahchache', 'is_active' => true]);
         $nejma->tags()->attach(Tag::idsFor([\App\Models\Tag::AGENTS]));
         $sale = fn ($inv, $amount, array $raw = []) => Sale::create(['zenoti_id' => uniqid(), 'invoice_no' => $inv, 'created_by_employee_id' => $nejma->id, 'item_type' => 'Service',
