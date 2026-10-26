@@ -65,16 +65,18 @@ class CallgearTargetsTest extends TestCase
 
         // Revenue = Cash + Card + Custom-Financial amounts when Zenoti sends them per payment type.
         $amt = fn (array $raw, $net = 100) => \App\Support\WidgetQuery::agentRevenueAmount((object) ['raw' => $raw, 'net_amount' => $net]);
-        $this->assertSame([500.0, 'cash + card + custom_financial'], $amt(['cash' => 200, 'card' => '250', 'custom_financial' => 50, 'gift_card' => 900, 'prepaid_card' => 10, 'payment_type' => 'Card', 'card_count' => 3]));
+        $this->assertSame([510.0, 'cash + card + custom_financial + prepaid_card'], $amt(['cash' => 200, 'card' => '250', 'custom_financial' => 50, 'gift_card' => 900, 'prepaid_card' => 10, 'payment_type' => 'Card', 'card_count' => 3]));
         $this->assertSame([70.0, 'Cash + Custom-Financial'], $amt(['payments' => [['type' => 'Cash', 'amount' => 40], ['type' => 'Gift Card', 'amount' => 60], ['type' => 'Custom-Financial', 'amount' => 30]]]));
         // Default: the Sales (Inc. Tax) column the client's report totals.
         $this->assertSame([105.0, 'Sales (Inc. Tax)'], $amt(['payment_type' => 'Card', 'sales_inc_tax' => 105, 'collected' => 105]));
         $this->assertSame([100.0, 'Sales (Exc. Tax): Sales (Inc. Tax) not sent'], $amt(['payment_type' => 'Card']));
-        // "Custom - Qlub" is a custom-financial payment; gift / prepaid cards alone are not counted.
+        // "Custom - Qlub" is a custom-financial payment; Prepaid Card counts (client's report, 2026-10-26); gift cards and packages alone don't.
         $line = fn (string $pay) => \App\Support\WidgetQuery::agentRevenueExclusion((object) ['item_type' => 'Service', 'status' => 'Closed', 'raw' => ['payment_type' => $pay]]);
         $this->assertNull($line('Custom - Qlub'));
         $this->assertNull($line('Card,Gift Card(GFS 01871)'));
         $this->assertSame('Paid by Gift Card(GFS 01871)', $line('Gift Card(GFS 01871)'));
+        $this->assertNull($line('Prepaid Card(M21259)'));
+        $this->assertSame('Paid by Package - Full Body (5+2)', $line('Package - Full Body (5+2)'));
         // The period follows the invoice closed date, like the report (sold 29 Sep, closed 5 Oct = October).
         $sold = (object) ['sold_at' => '2026-09-29', 'raw' => ['sale_date' => '2026-09-29T00:00:00', 'invoice_closed_date' => '2026-10-05T12:00:00']];
         $this->assertTrue(\App\Support\WidgetQuery::closedWithin($sold, '2026-10-01', '2026-10-31'));
@@ -166,5 +168,32 @@ class CallgearTargetsTest extends TestCase
         $this->assertSame(2, $rec['total']);
         $this->assertStringContainsString('500.00', $rec['note']);
         $this->assertContains('Invoice', array_column($rec['columns'], 0));
+    }
+
+    public function test_current_and_future_bookings_per_agent(): void
+    {
+        $this->seed(DatabaseSeeder::class);
+        $this->seed(CallgearPerformanceDashboardSeeder::class);
+        $a = Employee::create(['source' => 'zenoti', 'first_name' => 'Agent', 'last_name' => 'B', 'is_active' => true]);
+        $a->tags()->attach(Tag::idsFor([Tag::AGENTS])[0]);
+        $book = fn ($start, $price, $status = 'Open & confirmed', $bookedAt = null) => \App\Models\Appointment::create(['zenoti_id' => uniqid(), 'booked_by_employee_id' => $a->id,
+            'start_time' => $start, 'booked_at' => $bookedAt ?? now(), 'price' => $price, 'status' => $status]);
+        $book(now()->setTime(18, 0), 100);                // today, for today
+        $book(now()->addDays(2)->setTime(12, 0), 200);    // today, for later
+        $book(now()->addDays(3), 300);                    // today, for later
+        $book(now()->addDay(), 999, 'Cancelled');         // cancelled: not counted
+        $book(now()->addDays(5), 999, 'Open & confirmed', now()->subDays(3)); // booked earlier: not today
+
+        $d = Dashboard::where('name', CallgearPerformanceDashboardSeeder::NAME)->firstOrFail();
+        $w = $d->widgets()->where('type', 'agent_bookings')->firstOrFail();
+        $admin = User::where('email', 'admin@your-domain.com')->first() ?? User::first();
+        $data = $this->actingAs($admin)->getJson(route('dashboards.widget-data', [$d, $w]))->assertOk()->json();
+        $row = collect($data['rows'])->firstWhere('key', $a->id);
+        $this->assertSame([1, 100, 2, 500, 3], [$row['same_day'], (int) $row['same_value'], $row['future'], (int) $row['future_value'], $row['total']]);
+
+        $rec = $this->actingAs($admin)->getJson(route('dashboards.widget-records', [$d, $w]).'?field=employee&booking=future&key='.$a->id)->assertOk()->json();
+        $this->assertSame(2, $rec['total']);
+        $rec = $this->actingAs($admin)->getJson(route('dashboards.widget-records', [$d, $w]).'?field=employee&booking=same&key='.$a->id)->assertOk()->json();
+        $this->assertSame(1, $rec['total']);
     }
 }

@@ -49,6 +49,7 @@ class CallgearPerformanceDashboardSeeder extends Seeder
             ['Talk minutes per day vs target (120)', 'agent_bars', 'count', null, null, 6, $targets + ['metric' => 'talk'], 'this_month'],
             ['Agent scorecard (who is high or low)', 'agent_table', 'count', null, null, 12, $targets, 'this_month'],
             [self::CLIENTS_SPEC['title'], 'agent_clients', 'count', null, null, 12, [], 'this_month'],
+            [self::BOOKINGS_SPLIT_SPEC['title'], 'agent_bookings', 'count', null, null, 12, self::BOOKINGS_SPLIT_SPEC['options'], 'today', 'appointments'],
             ['Call results by tag', 'agent_tags', 'count', null, null, 12, [], 'this_month'],
             [self::BRANCH_SPEC['title'], 'hbar', 'count', null, 'branch', 12, self::BRANCH_SPEC['options'], 'this_month'],
             [self::REVENUE, 'agent_revenue', 'sum', 'net_amount', null, 12, self::REVENUE_SPEC['options'], 'this_month', 'sales'],
@@ -99,6 +100,10 @@ class CallgearPerformanceDashboardSeeder extends Seeder
     /** Different clients on each agent's calls, and what they bought (v77, Nayan 2026-10-15). */
     public const CLIENTS_SPEC = ['title' => 'Clients attended', 'type' => 'agent_clients', 'dataset' => 'calls', 'aggregate' => 'count', 'date_range' => 'this_month', 'width' => 12];
 
+    /** Appointments each agent booked today, for the same day (current) and for upcoming days (future) (v81, Nayan 2026-10-26). */
+    public const BOOKINGS_SPLIT_SPEC = ['title' => 'Current and future bookings', 'type' => 'agent_bookings', 'dataset' => 'appointments', 'aggregate' => 'count',
+        'date_range' => 'today', 'width' => 12, 'options' => ['credit' => 'booked_by']];
+
     /** Calls per branch: the branch comes from the CallGear site, else the home branch of the client on the call. */
     public const BRANCH_SPEC = ['title' => 'Calls by branch', 'type' => 'hbar', 'dataset' => 'calls', 'aggregate' => 'count', 'group_by' => 'branch',
         'date_range' => 'this_month', 'width' => 12, 'options' => ['color' => 'info']];
@@ -121,6 +126,7 @@ class CallgearPerformanceDashboardSeeder extends Seeder
             self::BRANCH_SPEC['title'] => fn (Dashboard $d) => $this->addAfter($d, self::TAGS_SPEC['title'], self::BRANCH_SPEC),
             // New widgets go here; they are added on the next update and never touched again.
             self::CLIENTS_SPEC['title'] => fn (Dashboard $d) => $this->addAfter($d, 'Agent scorecard (who is high or low)', self::CLIENTS_SPEC),
+            self::BOOKINGS_SPLIT_SPEC['title'] => fn (Dashboard $d) => $this->addAfter($d, self::CLIENTS_SPEC['title'], self::BOOKINGS_SPLIT_SPEC),
         ];
     }
 

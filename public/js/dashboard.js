@@ -253,7 +253,9 @@
                     // "Clients attended" / "Sales from them": the sales of the clients on that agent's calls.
                     const td = e.target.closest('td[data-k]');
                     if (td && (data.clickable || []).includes(td.dataset.k)) {
-                        openRecords(card, { field: 'employee', key: tr.dataset.rowKey, client_sales: 1 }, tr.firstElementChild.textContent + ' · sales from clients attended');
+                        const cp = (data.click_params || {})[td.dataset.k];
+                        openRecords(card, Object.assign({ field: 'employee', key: tr.dataset.rowKey }, cp || { client_sales: 1 }),
+                            tr.firstElementChild.textContent + (cp ? (cp.booking === 'same' ? ' · booked for the same day' : ' · booked for upcoming days') : ' · sales from clients attended'));
                         return;
                     }
                     openRecords(card, { field: type === 'branch_table' ? 'branch' : 'employee', key: tr.dataset.rowKey }, tr.firstElementChild.textContent);
@@ -369,7 +371,7 @@
         card._data = data;
         const body = card.querySelector('.widget-body');
         // Revenue and commission widgets draw with the agent chart and table.
-        const id = card.dataset.widget, type = ['agent_revenue', 'agent_commission', 'agent_group_target', 'agent_tier_revenue', 'agent_clients'].includes(card.dataset.type) && data.type ? data.type : card.dataset.type, money = card.dataset.money === '1' ? true : (card.dataset.money === 'pct' ? 'pct' : false);
+        const id = card.dataset.widget, type = ['agent_revenue', 'agent_commission', 'agent_group_target', 'agent_tier_revenue', 'agent_clients', 'agent_bookings'].includes(card.dataset.type) && data.type ? data.type : card.dataset.type, money = card.dataset.money === '1' ? true : (card.dataset.money === 'pct' ? 'pct' : false);
         if (data.error) { body.innerHTML = '<div class="text-danger small">' + esc(data.error) + '</div>'; return; }
         if (APEX.includes(type)) {
             if (typeof ApexCharts === 'undefined') { body.innerHTML = '<div class="text-danger small">Chart library failed to load.</div>'; return; }

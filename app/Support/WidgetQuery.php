@@ -39,6 +39,9 @@ class WidgetQuery
     /** Set by the records panel when "Clients attended" on the agent scorecard is clicked: list those clients' sales. */
     public bool $clientSales = false;
 
+    /** Set by the records panel on "Current and future bookings": 'same' (for the day they were booked) or 'future'. */
+    public ?string $booking = null;
+
     public function __construct(
         private User $user,
         private ?int $branchId = null,
@@ -83,6 +86,9 @@ class WidgetQuery
         }
         if ($widget->type === 'employee_table') {
             return $this->employeeTable($widget, $ds);
+        }
+        if ($widget->type === 'agent_bookings') {
+            return $this->agentBookings($widget, $ds);
         }
         if (in_array($widget->type, ['agent_table', 'agent_bars', 'agent_clients'], true)) {
             return $this->agentScores($widget, $ds);
@@ -209,6 +215,9 @@ class WidgetQuery
             $t = $this->callTag;
             $query->where(fn ($w) => $w->where('calls.tags', $t)->orWhere('calls.tags', 'like', "$t,%")->orWhere('calls.tags', 'like', "%,$t")
                 ->orWhere('calls.tags', 'like', "%, $t")->orWhere('calls.tags', 'like', "%,$t,%")->orWhere('calls.tags', 'like', "%, $t,%"));
+        }
+        if ($widget->type === 'agent_bookings' && $table === 'appointments' && in_array($this->booking, ['same', 'future'], true)) {
+            $this->bookingSplit($query, $this->booking);
         }
         $note = null;
         if ($this->clientSales && $table === 'calls' && $widget->type === 'agent_clients') {
@@ -498,6 +507,60 @@ class WidgetQuery
             ->when($to, fn ($q) => $q->where('sales.sold_at', '<=', $to));
     }
 
+    /** Bookings that are not cancelled (no-shows still count: the booking was made). */
+    private function liveBookings(Builder $query): Builder
+    {
+        return $query->whereNotNull('appointments.booked_at')
+            ->where(fn ($q) => $q->whereNull('appointments.status')->orWhere('appointments.status', '!=', 'Cancelled'));
+    }
+
+    /** Same day = the appointment is on the day it was booked; future = on a later day. */
+    private function bookingSplit(Builder $query, string $which): Builder
+    {
+        $this->liveBookings($query);
+
+        return $which === 'same'
+            ? $query->whereRaw('DATE(appointments.start_time) = DATE(appointments.booked_at)')
+            : $query->whereRaw('DATE(appointments.start_time) > DATE(appointments.booked_at)');
+    }
+
+    /**
+     * "Current and future bookings" (Nayan, 2026-10-26): appointments each Call agent booked in the period,
+     * split into those for the same day (current) and those for upcoming days (future), with their value.
+     */
+    private function agentBookings(DashboardWidget $widget, array $ds): array
+    {
+        if ($ds['table'] !== 'appointments') {
+            return ['error' => 'This widget needs the Appointments dataset'];
+        }
+        $by = 'appointments.'.$ds['employee'];
+        $stat = fn (string $which) => $this->bookingSplit($this->baseQuery($widget, $ds), $which)->whereNotNull($by)
+            ->selectRaw("$by as e, COUNT(*) as n, SUM(appointments.price) as v")->groupBy($by)->get()->keyBy('e');
+        $same = $stat('same');
+        $future = $stat('future');
+        $withData = $same->keys()->merge($future->keys())->unique()->all();
+        $rows = $this->agentEmployees($widget, $withData)->map(fn (Employee $e) => [
+            'key' => $e->id,
+            'employee' => $e->full_name,
+            'same_day' => (int) ($same[$e->id]->n ?? 0),
+            'same_value' => round((float) ($same[$e->id]->v ?? 0), 2),
+            'future' => (int) ($future[$e->id]->n ?? 0),
+            'future_value' => round((float) ($future[$e->id]->v ?? 0), 2),
+        ])->map(fn ($r) => $r + ['total' => $r['same_day'] + $r['future']])->sortByDesc('total')->values();
+
+        return [
+            'type' => 'agent_table',
+            'note' => 'Bookings made '.mb_strtolower(DashboardWidget::DATE_RANGES[$widget->date_range] ?? $widget->date_range).': '
+                .$rows->sum('same_day').' for the same day, '.$rows->sum('future').' for upcoming days (cancelled not counted). Click a number to see the appointments.',
+            'columns' => [['employee', 'Agent', 's'], ['same_day', 'Current (same day)', 'n'], ['same_value', 'Value', 'm'],
+                ['future', 'Future (upcoming days)', 'n'], ['future_value', 'Value', 'm'], ['total', 'Total bookings', 'n']],
+            'sort' => 'total',
+            'clickable' => ['same_day', 'same_value', 'future', 'future_value'],
+            'click_params' => ['same_day' => ['booking' => 'same'], 'same_value' => ['booking' => 'same'], 'future' => ['booking' => 'future'], 'future_value' => ['booking' => 'future']],
+            'rows' => $rows->all(),
+        ];
+    }
+
     /** Tagged agents the user may see (active, or with data), for the agent widgets. */
     private function agentEmployees(DashboardWidget $widget, array $withData = [], bool $wholeGroup = false)
     {
@@ -738,9 +801,10 @@ class WidgetQuery
         $pay = self::paymentOf($line);
         if ($pay !== null && trim($pay) !== '') {
             // Like the report's Payment Type filter: the line counts when any of its payment types is
-            // Cash, Card or Custom-Financial (gift / prepaid cards, packages, memberships, loyalty don't).
+            // Cash, Card, Prepaid Card or Custom-Financial (gift cards, packages, memberships, loyalty don't).
+            // Prepaid Card counts since 2026-10-26: the client's report includes it (Mahdjouba's October total matched only with it).
             $ok = collect(preg_split('/\s*[,;\/|]\s*/', mb_strtolower($pay)))->contains(fn ($p) => preg_match('/cash|card|custom|visa|master|amex/', $p)
-                && ! preg_match('/gift|prepaid|package|membership|loyalty|cash ?back|no payment|cheque|check|non[- ]?financial/', $p));
+                && ! preg_match('/gift|package|membership|loyalty|cash ?back|no payment|cheque|check|non[- ]?financial/', $p));
             if (! $ok) {
                 return 'Paid by '.$pay;
             }
@@ -750,7 +814,7 @@ class WidgetQuery
     }
 
     /**
-     * Agent revenue for a line = what was paid by Cash, Card and Custom-Financial (the client's rule).
+     * Agent revenue for a line = what was paid by Cash, Card, Prepaid Card and Custom-Financial (the client's rule).
      * Uses Zenoti's per-payment-type amounts when the line has them (fields such as cash / card /
      * custom_financial, or a payments list); otherwise the line's net amount. Returns [amount, where from].
      */
@@ -758,7 +822,7 @@ class WidgetQuery
     {
         $raw = is_array($line->raw) ? $line->raw : (json_decode((string) $line->raw, true) ?: []);
         $isPaid = fn (string $name) => preg_match('/cash|card|custom|visa|master|amex/i', $name)
-            && ! preg_match('/gift|prepaid|cash[ _-]?back|loyalty|membership|package|count|date|_id$|^id$|type|tax/i', $name);
+            && ! preg_match('/gift|cash[ _-]?back|loyalty|membership|package|count|date|_id$|^id$|type|tax/i', $name);
         $sum = 0.0;
         $used = [];
         foreach (['payments', 'payment_details', 'payment_types', 'collections'] as $listKey) {
@@ -774,7 +838,7 @@ class WidgetQuery
         if (! $used) {
             foreach ($raw as $key => $value) {
                 // Only fields that are plainly a per-payment-type amount (Zenoti's flat file sends payment_type text instead).
-                if (is_string($key) && is_numeric($value) && preg_match('/^(cash|card|custom|custom_financial|cash_amount|card_amount|custom_financial_amount)$/i', $key)) {
+                if (is_string($key) && is_numeric($value) && preg_match('/^(cash|card|custom|custom_financial|prepaid_card|cash_amount|card_amount|custom_financial_amount|prepaid_card_amount)$/i', $key)) {
                     $sum += (float) $value;
                     $used[$key] = true;
                 }
