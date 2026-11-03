@@ -799,12 +799,16 @@ class WidgetQuery
             return 'Invoice '.$line->status;
         }
         $pay = self::paymentOf($line);
+        // Prepaid Card payments are not revenue (Nayan, 2026-11-03): a line paid only by prepaid card is left out.
+        if ($pay !== null && trim($pay) !== '' && collect(preg_split('/\s*[,;\/|]\s*/', mb_strtolower(trim($pay))))->every(fn ($p) => str_contains($p, 'prepaid'))) {
+            return 'Paid by '.$pay;
+        }
         if (self::revenuePayments() === 'paid' && $pay !== null && trim($pay) !== '') {
             // Like the report's Payment Type filter: the line counts when any of its payment types is
             // Cash, Card, Prepaid Card or Custom-Financial (gift cards, packages, memberships, loyalty don't).
             // Prepaid Card counts since 2026-10-26: the client's report includes it (Mahdjouba's October total matched only with it).
             $ok = collect(preg_split('/\s*[,;\/|]\s*/', mb_strtolower($pay)))->contains(fn ($p) => preg_match('/cash|card|custom|visa|master|amex/', $p)
-                && ! preg_match('/gift|package|membership|loyalty|cash ?back|no payment|cheque|check|non[- ]?financial/', $p));
+                && ! preg_match('/gift|package|prepaid|membership|loyalty|cash ?back|no payment|cheque|check|non[- ]?financial/', $p));
             if (! $ok) {
                 return 'Paid by '.$pay;
             }
@@ -822,10 +826,18 @@ class WidgetQuery
     {
         $raw = is_array($line->raw) ? $line->raw : (json_decode((string) $line->raw, true) ?: []);
         if (self::revenuePayments() === 'all') {
-            return self::columnAmount($line, $raw); // the whole line, whatever paid it (Sales-Accrual)
+            // The whole line, whatever paid it (Sales-Accrual), less any part paid by prepaid card.
+            [$amount, $from] = self::columnAmount($line, $raw);
+            foreach (['prepaid_card', 'prepaid_card_amount'] as $k) {
+                if (is_numeric($raw[$k] ?? null) && (float) $raw[$k] > 0) {
+                    return [round(max(0, $amount - (float) $raw[$k]), 2), $from.' less prepaid card'];
+                }
+            }
+
+            return [$amount, $from];
         }
         $isPaid = fn (string $name) => preg_match('/cash|card|custom|visa|master|amex/i', $name)
-            && ! preg_match('/gift|cash[ _-]?back|loyalty|membership|package|count|date|_id$|^id$|type|tax/i', $name);
+            && ! preg_match('/gift|prepaid|cash[ _-]?back|loyalty|membership|package|count|date|_id$|^id$|type|tax/i', $name);
         $sum = 0.0;
         $used = [];
         foreach (['payments', 'payment_details', 'payment_types', 'collections'] as $listKey) {
@@ -841,7 +853,7 @@ class WidgetQuery
         if (! $used) {
             foreach ($raw as $key => $value) {
                 // Only fields that are plainly a per-payment-type amount (Zenoti's flat file sends payment_type text instead).
-                if (is_string($key) && is_numeric($value) && preg_match('/^(cash|card|custom|custom_financial|prepaid_card|cash_amount|card_amount|custom_financial_amount|prepaid_card_amount)$/i', $key)) {
+                if (is_string($key) && is_numeric($value) && preg_match('/^(cash|card|custom|custom_financial|cash_amount|card_amount|custom_financial_amount)$/i', $key)) {
                     $sum += (float) $value;
                     $used[$key] = true;
                 }

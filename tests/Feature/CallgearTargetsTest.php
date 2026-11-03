@@ -66,17 +66,17 @@ class CallgearTargetsTest extends TestCase
 
         // Revenue = Cash + Card + Custom-Financial amounts when Zenoti sends them per payment type.
         $amt = fn (array $raw, $net = 100) => \App\Support\WidgetQuery::agentRevenueAmount((object) ['raw' => $raw, 'net_amount' => $net]);
-        $this->assertSame([510.0, 'cash + card + custom_financial + prepaid_card'], $amt(['cash' => 200, 'card' => '250', 'custom_financial' => 50, 'gift_card' => 900, 'prepaid_card' => 10, 'payment_type' => 'Card', 'card_count' => 3]));
+        $this->assertSame([500.0, 'cash + card + custom_financial'], $amt(['cash' => 200, 'card' => '250', 'custom_financial' => 50, 'gift_card' => 900, 'prepaid_card' => 10, 'payment_type' => 'Card', 'card_count' => 3]));
         $this->assertSame([70.0, 'Cash + Custom-Financial'], $amt(['payments' => [['type' => 'Cash', 'amount' => 40], ['type' => 'Gift Card', 'amount' => 60], ['type' => 'Custom-Financial', 'amount' => 30]]]));
         // Default: the Sales (Inc. Tax) column the client's report totals.
         $this->assertSame([105.0, 'Sales (Inc. Tax)'], $amt(['payment_type' => 'Card', 'sales_inc_tax' => 105, 'collected' => 105]));
         $this->assertSame([100.0, 'Sales (Exc. Tax): Sales (Inc. Tax) not sent'], $amt(['payment_type' => 'Card']));
-        // "Custom - Qlub" is a custom-financial payment; Prepaid Card counts (client's report, 2026-10-26); gift cards and packages alone don't.
+        // "Custom - Qlub" is a custom-financial payment; Prepaid Card doesn't (Nayan, 2026-11-03); gift cards and packages alone don't.
         $line = fn (string $pay) => \App\Support\WidgetQuery::agentRevenueExclusion((object) ['item_type' => 'Service', 'status' => 'Closed', 'raw' => ['payment_type' => $pay]]);
         $this->assertNull($line('Custom - Qlub'));
         $this->assertNull($line('Card,Gift Card(GFS 01871)'));
         $this->assertSame('Paid by Gift Card(GFS 01871)', $line('Gift Card(GFS 01871)'));
-        $this->assertNull($line('Prepaid Card(M21259)'));
+        $this->assertNotNull($line('Prepaid Card(M21259)'));
         $this->assertSame('Paid by Package - Full Body (5+2)', $line('Package - Full Body (5+2)'));
         // The period follows the invoice closed date, like the report (sold 29 Sep, closed 5 Oct = October).
         $sold = (object) ['sold_at' => '2026-09-29', 'raw' => ['sale_date' => '2026-09-29T00:00:00', 'invoice_closed_date' => '2026-10-05T12:00:00']];
@@ -208,6 +208,9 @@ class CallgearTargetsTest extends TestCase
         // The whole line counts, not only the cash/card part of it.
         $this->assertEquals(105, \App\Support\WidgetQuery::agentRevenueAmount($line('Card,Gift Card(1)', ['card' => 40]))[0]);
         $this->assertNotNull(\App\Support\WidgetQuery::agentRevenueExclusion((object) ['item_type' => 'Service', 'status' => 'Open', 'raw' => []]));
+        // Prepaid Card is not revenue: a prepaid-only line is left out, and a prepaid part is taken off.
+        $this->assertNotNull(\App\Support\WidgetQuery::agentRevenueExclusion($line('Prepaid Card(21156)')));
+        $this->assertEquals(75, \App\Support\WidgetQuery::agentRevenueAmount($line('Card,Prepaid Card(21156)', ['prepaid_card' => 30]))[0]);
 
         \App\Models\Setting::put('callgear.revenue_payments', 'paid');
         $this->assertNotNull(\App\Support\WidgetQuery::agentRevenueExclusion($line('Gift Card(29525)')));
