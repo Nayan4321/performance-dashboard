@@ -251,54 +251,38 @@ class ZenotiClient
     public ?string $lastShortfall = null;
 
     /**
-     * Every sales line for one branch from Zenoti's accrual-basis sales report, page by page.
+     * Every sales line for one branch from Zenoti's accrual-basis sales report.
      * Rows from other branches (should the filter be ignored) are dropped.
+     *
+     * Per Zenoti's 1 Dec 2026 patch to this endpoint for API-key requests:
+     * page=-1 (or page=1) now returns the COMPLETE result set in a single
+     * response (page_info.size equals page_info.total), and any other page
+     * number returns nothing - so looping through pages is no longer needed,
+     * and doing so was flagged by Zenoti as excessive API call volume.
      */
     public function salesAccrual(string $centerId, string $from, string $to): array
     {
         $path = 'reports/sales/accrual_basis/flat_file';
-        $size = (int) config('zenoti.page_size', 100);
         $rows = [];
-        $fetched = 0;
-        $previous = null;
-        $total = 0;
-        $pageLen = null;
         $this->lastShortfall = null;
-        for ($page = 1; $page <= (int) config('zenoti.max_pages', 200); $page++) {
-            // Paging is sent both ways: Zenoti's report endpoints differ on where they read it.
-            $body = ['center_ids' => [$centerId], 'start_date' => "$from 00:00:00", 'end_date' => "$to 23:59:59",
-                'page' => $page, 'size' => $size, 'page_num' => $page, 'page_size' => $size];
-            $data = $this->paced(fn () => $this->post($path.'?'.http_build_query(['page' => $page, 'size' => $size]), $body));
-            if ($error = data_get($data, 'error.message')) {
-                throw new RuntimeException("Zenoti sales report: $error");
-            }
-            $batch = array_values(array_filter((array) ($data['sales'] ?? []), 'is_array'));
-            $sig = $batch ? md5(json_encode($batch[0]).json_encode(end($batch)).count($batch)) : null;
-            if (! $batch) {
-                break;
-            }
-            if ($sig === $previous) {
-                // The same page again: Zenoti ignored the page number, so the rest can't be reached.
-                $this->lastShortfall = "sales $from..$to: Zenoti repeated page 1 ($fetched lines), the rest was not returned";
-                break;
-            }
-            $previous = $sig;
-            $pageLen ??= count($batch);
-            $fetched += count($batch);
-            foreach ($batch as $row) {
-                if (empty($row['center_id']) || (string) $row['center_id'] === $centerId) {
-                    $rows[] = $row;
-                }
-            }
-            $total = max($total, (int) (data_get($data, 'total') ?? data_get($data, 'page_info.total') ?? data_get($data, 'total_count') ?? 0));
-            // Only a short page ends the report ("total" is not trusted to stop: it can be a page count).
-            // A page of a round size below what we asked for is Zenoti's own cap, so keep going.
-            if (count($batch) < $size && (count($batch) % 50 !== 0 || count($batch) < $pageLen)) {
-                break;
+
+        $body = ['center_ids' => [$centerId], 'start_date' => "$from 00:00:00", 'end_date' => "$to 23:59:59",
+            'page' => -1, 'page_num' => -1];
+        $data = $this->paced(fn () => $this->post($path.'?'.http_build_query(['page' => -1]), $body));
+        if ($error = data_get($data, 'error.message')) {
+            throw new RuntimeException("Zenoti sales report: $error");
+        }
+
+        $batch = array_values(array_filter((array) ($data['sales'] ?? []), 'is_array'));
+        foreach ($batch as $row) {
+            if (empty($row['center_id']) || (string) $row['center_id'] === $centerId) {
+                $rows[] = $row;
             }
         }
-        if (! $this->lastShortfall && $total > $fetched && $total > ($pageLen ?? 0)) {
-            $this->lastShortfall = "sales $from..$to: got $fetched of $total lines";
+
+        $total = (int) (data_get($data, 'total') ?? data_get($data, 'page_info.total') ?? data_get($data, 'total_count') ?? 0);
+        if ($total && count($batch) < $total) {
+            $this->lastShortfall = 'sales '.$from.'..'.$to.': got '.count($batch)." of $total lines";
         }
 
         return $rows;
